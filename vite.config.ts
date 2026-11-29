@@ -2,8 +2,9 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const AVAILABLE_MODELS = [
-  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Fast & Smart)' },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Smart & Comprehensive)' },
+  { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash (Fast & Capable)' },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite (Ultra Fast)' },
   { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Deep Reasoning)' },
 ];
 
@@ -78,53 +79,69 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
             ? `Context:\n${context}\n\nUser Search/Query:\n${prompt}`
             : prompt;
 
-          let modelToCall = selectedModel;
-          if (modelToCall === 'gemini-3.8-flash') {
-            modelToCall = 'gemini-2.5-flash';
+          const candidateModels = [
+            selectedModel,
+            'gemini-3.5-flash',
+            'gemini-3.5-flash-lite',
+          ].filter((m, i, arr) => arr.indexOf(m) === i);
+
+          let lastError = 'Gemini API request failed.';
+          let actualModelUsed = selectedModel;
+          let generatedText = '';
+
+          for (const modelToTry of candidateModels) {
+            try {
+              const upstream = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelToTry)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    system_instruction: { parts: [{ text: systemInstruction }] },
+                    contents: [{ role: 'user', parts: [{ text: userText }] }],
+                    generationConfig: {
+                      temperature: isSearchMode ? 0.3 : 0.4,
+                      maxOutputTokens: 2048,
+                    },
+                  }),
+                },
+              );
+
+              const data = (await upstream.json()) as {
+                candidates?: Array<{
+                  content?: { parts?: Array<{ text?: string }> };
+                }>;
+                error?: { message?: string; code?: number };
+              };
+
+              if (upstream.ok && data.candidates?.[0]?.content?.parts?.length) {
+                generatedText = data.candidates[0].content.parts
+                  .map((p) => p.text ?? '')
+                  .join('')
+                  .trim();
+                actualModelUsed = modelToTry;
+                break;
+              }
+
+              lastError =
+                data.error?.message || `HTTP ${upstream.status} from ${modelToTry}`;
+              if (upstream.status !== 503 && upstream.status !== 404) {
+                break;
+              }
+            } catch (networkErr) {
+              lastError = networkErr instanceof Error ? networkErr.message : 'Network error';
+            }
           }
 
-          const upstream = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelToCall)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                system_instruction: { parts: [{ text: systemInstruction }] },
-                contents: [{ role: 'user', parts: [{ text: userText }] }],
-                generationConfig: {
-                  temperature: isSearchMode ? 0.3 : 0.4,
-                  maxOutputTokens: 2048,
-                },
-              }),
-            },
-          );
-
-          const data = (await upstream.json()) as {
-            candidates?: Array<{
-              content?: { parts?: Array<{ text?: string }> };
-            }>;
-            error?: { message?: string };
-          };
-
-          if (!upstream.ok) {
-            res.statusCode = upstream.status;
+          if (!generatedText) {
+            res.statusCode = 503;
             res.setHeader('Content-Type', 'application/json');
-            res.end(
-              JSON.stringify({
-                error: data.error?.message || 'Gemini API request failed.',
-              }),
-            );
+            res.end(JSON.stringify({ error: lastError }));
             return;
           }
 
-          const text =
-            data.candidates?.[0]?.content?.parts
-              ?.map((p) => p.text ?? '')
-              .join('')
-              .trim() || 'No response generated.';
-
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ text, model: selectedModel }));
+          res.end(JSON.stringify({ text: generatedText, model: actualModelUsed }));
         } catch (err) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
