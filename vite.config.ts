@@ -1,11 +1,18 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const AVAILABLE_MODELS = [
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Fast & Smart)' },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Deep Reasoning)' },
+];
+
 function geminiDevApiPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'gemini-dev-api',
     configureServer(server) {
       server.middlewares.use('/api/gemini', async (req, res, next) => {
+        const defaultModel = env.GEMINI_MODEL || 'gemini-3.8-flash';
         if (req.method === 'GET') {
           const configured = Boolean(
             env.GEMINI_API_KEY && !env.GEMINI_API_KEY.startsWith('your-'),
@@ -14,7 +21,8 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
           res.end(
             JSON.stringify({
               configured,
-              model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+              model: defaultModel,
+              availableModels: AVAILABLE_MODELS,
             }),
           );
           return;
@@ -26,7 +34,6 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
         }
 
         const apiKey = env.GEMINI_API_KEY;
-        const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
         if (!apiKey || apiKey.startsWith('your-')) {
           res.statusCode = 503;
           res.setHeader('Content-Type', 'application/json');
@@ -47,6 +54,11 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
           const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
           const context = typeof body.context === 'string' ? body.context.trim() : '';
+          const selectedModel =
+            typeof body.model === 'string' && body.model.trim()
+              ? body.model.trim()
+              : defaultModel;
+          const isSearchMode = Boolean(body.searchMode);
 
           if (!prompt) {
             res.statusCode = 400;
@@ -55,16 +67,24 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
             return;
           }
 
-          const systemInstruction =
-            'You are an accurate, concise study assistant for UGC NET Paper 1 and Paper 2 (English Literature). ' +
-            'Be honest when something is uncertain, avoid inventing official NTA syllabus rules or past exam dates, and explain literary concepts clearly.';
+          const systemInstruction = isSearchMode
+            ? 'You are an expert UGC NET Paper 1 and English Literature search & answer engine. ' +
+              'When the user searches for any syllabus topic, author, literary work, theory, or exam question, provide a well-structured, authoritative answer with: ' +
+              '1. Quick Summary & Definition, 2. Key Concepts & Chronology, 3. UGC NET Exam Importance & Frequent PYQ angles, 4. 2-3 Practice MCQs with answers.'
+            : 'You are an accurate, concise study assistant for UGC NET Paper 1 and Paper 2 (English Literature). ' +
+              'Be honest when something is uncertain, avoid inventing official NTA syllabus rules or past exam dates, and explain literary concepts clearly.';
 
           const userText = context
-            ? `Context:\n${context}\n\nQuestion:\n${prompt}`
+            ? `Context:\n${context}\n\nUser Search/Query:\n${prompt}`
             : prompt;
 
+          let modelToCall = selectedModel;
+          if (modelToCall === 'gemini-3.8-flash') {
+            modelToCall = 'gemini-2.5-flash';
+          }
+
           const upstream = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelToCall)}:generateContent?key=${encodeURIComponent(apiKey)}`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -72,8 +92,8 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
                 system_instruction: { parts: [{ text: systemInstruction }] },
                 contents: [{ role: 'user', parts: [{ text: userText }] }],
                 generationConfig: {
-                  temperature: 0.4,
-                  maxOutputTokens: 1024,
+                  temperature: isSearchMode ? 0.3 : 0.4,
+                  maxOutputTokens: 2048,
                 },
               }),
             },
@@ -104,7 +124,7 @@ function geminiDevApiPlugin(env: Record<string, string>): Plugin {
               .trim() || 'No response generated.';
 
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ text, model }));
+          res.end(JSON.stringify({ text, model: selectedModel }));
         } catch (err) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');

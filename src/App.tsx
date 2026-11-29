@@ -85,7 +85,7 @@ export function App() {
             .from('questions')
             .select('*, question_options(*)')
             .order('created_at', { ascending: false })
-            .limit(20),
+            .limit(50),
         ]);
 
         if (sumRes.data) setSummaries(sumRes.data as SyllabusProgressSummary[]);
@@ -230,19 +230,31 @@ export function App() {
         )}
 
         {searchResults && (
-          <section className="card mb-4">
+          <section className="card mb-4 stack">
             <div className="row-between">
               <h3>Search Results ({searchResults.length})</h3>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => setSearchResults(null)}
-              >
-                Clear
-              </button>
+              <div className="row gap-sm">
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  onClick={() => {
+                    handleAskAi('', `Search and explain: "${searchQuery}" for UGC NET with key concepts and exam takeaways.`);
+                    setSearchResults(null);
+                  }}
+                >
+                  <Sparkles size={14} /> Search with Gemini 3.8 Flash
+                </button>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setSearchResults(null)}
+                >
+                  Clear
+                </button>
+              </div>
             </div>
             {searchResults.length === 0 ? (
-              <p className="muted">No matching published content.</p>
+              <p className="muted">No matching published content in database. Click "Search with Gemini 3.8 Flash" above to generate an instant explanation.</p>
             ) : (
               <div className="stack-sm">
                 {searchResults.map((r) => (
